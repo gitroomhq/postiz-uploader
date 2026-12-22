@@ -180,8 +180,8 @@ def probe(ffprobe_bin: str, path: str, *, timeout: float = 60, audio_only: bool 
         video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if video is None and audio_only and audio is not None:
-        # an ingest that only wants the audio is handed an audio file (Oxylabs
-        # delivers raw AAC for download_type=audio): there is no picture to describe
+        # an ingest that only wants the audio may be handed a file with no video
+        # stream: there is no picture to describe
         return SourceInfo(
             container=_container(fmt, streams),
             video_codec=None,

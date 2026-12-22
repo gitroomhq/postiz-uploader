@@ -94,9 +94,7 @@ postiz_uploader/
   planner.py                  pure: clamp_dimensions, plan_video
   ffmpeg.py                   command builders (libx264 / nvenc / tonemap) and the runner
   video.py  image.py          the two normalization stages
-  ingest.py  ytdlp.py         ingest stage; yt-dlp as a subprocess
-  pot.py                      the PO token server yt-dlp's bgutil plugin asks
-  oxylabs.py                  ingest via Oxylabs: metadata, captions, downloads into a bucket
+  ingest.py                   ingest stage; faststart MP4 and speech-grade audio
   clip.py  captions.py        clip stage; word timings and cues -> ASS subtitles (pure)
   slideshow.py                slideshow stage; one part per slide, then crossfade + subtitles
   devserver.py                GET/PUT file server used by tests, compose and scripts
@@ -277,8 +275,6 @@ unhandled crash, which is a bug.
 | `INVALID_JOB` | no | schema validation failed; `message` names the field |
 | `SOURCE_HOST_NOT_ALLOWED` | no | `source.url` host not in the allowlist |
 | `DOWNLOAD_FAILED` | yes | network error or non-2xx while fetching the source |
-| `SOURCE_BLOCKED` | yes | ingest: the platform refused this worker (bot check, 403, 429) on every route |
-| `SOURCE_UNAVAILABLE` | no | ingest: the video is private, removed, age or region restricted |
 | `INPUT_TOO_LARGE` | no | declared or actual size over `limits.max_input_bytes` |
 | `UNSUPPORTED_INPUT` | no | not a video/image we can read, or type does not match `job.type` |
 | `PROBE_FAILED` | no | ffprobe could not parse the file |
@@ -299,85 +295,23 @@ Schemas: `schema/v1/ingest.schema.json` and `ingest-result.schema.json`. Same
   "type": "ingest",
   "reference": "clip_project_42",
   "source": {
-    "url": "https://www.youtube.com/watch?v=...",
-    "via": "ytdlp",              // "direct" (default): plain GET of a file, ALLOWED_SOURCE_HOSTS
-                                 // "ytdlp": a video page fetched by this worker, ALLOWED_INGEST_HOSTS
-                                 // "oxylabs": a YouTube URL fetched by Oxylabs, ALLOWED_INGEST_HOSTS
-    "max_height": 1080,          // ytdlp and oxylabs; never pull a taller rendition
-    "proxy": null,               // ytdlp only; overrides INGEST_PROXY, never logged
-    "start_seconds": null,       // oxylabs only; fetch this window instead of the whole video
-    "end_seconds": null
+    "url": "<presigned GET>",
+    "via": "direct"              // optional; a plain GET of the file, ALLOWED_SOURCE_HOSTS
   },
   "video": { "url": "<presigned PUT>" },                       // faststart MP4; optional
-  "audio": { "url": "<presigned PUT>", "bitrate_kbps": 24, "sample_rate": 16000,   // mono Opus in Ogg; optional
-             "unless_transcript": false },                     // skip it when captions were found
-  "transcript": { "url": "<presigned PUT>", "languages": ["en"] },  // oxylabs only; YouTube's captions as JSON
+  "audio": { "url": "<presigned PUT>", "bitrate_kbps": 24, "sample_rate": 16000 },   // mono Opus in Ogg; optional
   "limits": { "max_input_bytes": 2147483648, "max_duration_seconds": 7200, "timeout_seconds": 1200 }
 }
 ```
 
-At least one of `video`, `audio` and `transcript` is required. A caller whose source is
-already in its bucket sends `via: "direct"` with only `audio`.
+At least one of `video` and `audio` is required. A caller that only needs a transcription
+sends just `audio`.
 
-- **ytdlp route.** One metadata pass, then a download that reuses it
-  (`--load-info-json`), so the page is resolved once. Live and upcoming streams are
-  rejected. Duration and estimated size are checked **before** any media is fetched,
-  and again after for pages that do not declare them. Format choice is
-  `-S res:<max_height>,vcodec:h264,acodec:aac`: the stored source plays in a browser
-  and the merge is a remux.
-- **Proxy.** Datacenter addresses get bot-checked. With a proxy configured the worker
-  still tries its own address first and only retries through the proxy on
-  `SOURCE_BLOCKED`, because proxy bandwidth is the most expensive part of an ingest
-  (`INGEST_DIRECT_FIRST=false` sends everything through it). `INGEST_PROXY` is a pool:
-  each job samples `INGEST_PROXY_ATTEMPTS` addresses at random and moves to the next
-  one on `SOURCE_BLOCKED`. The worker keeps no state between jobs, so random choice is
-  what spreads load and keeps one flagged address from failing every job.
-  `source.proxied` in the result says which kind of route won; proxy credentials never
-  reach logs or results.
-- **PO tokens.** The images carry the bgutil PO token server (its Deno flavor, on the
-  runtime yt-dlp already needs) and the worker runs it on `127.0.0.1:4416`: started at
-  boot, checked and restarted before every yt-dlp ingest. yt-dlp's logged-out default
-  client (`visionos`) takes no token, so while the server is up the worker asks for
-  `player_client=default,mweb`; `mweb` with a token lists the same https formats, which
-  makes a player client YouTube breaks a non-event. It costs about three more requests
-  per ingest. A token does **not** unblock an address YouTube has already flagged
-  (tested 2026-09-18 on a flagged ISP range), it only makes a clean one look more
-  legitimate. All of it is best effort: no server, no `mweb`, the job still runs.
-- **oxylabs route.** Oxylabs talks to YouTube and this worker never does: no player
-  clients, no bot checks, no proxies. It is billed per GB of media, so the route is
-  built to move as few bytes as possible, in this order:
-  1. `youtube_metadata` (title, duration): limits are enforced before anything is paid
-     for.
-  2. With a `transcript` output, `youtube_subtitles` for each language in order,
-     auto-generated before uploaded. The file is
-     `{version, language, origin, word_level, segments[{start,end,text}], words[{text,start,end}]}`.
-     Auto-generated tracks time every word, so `words` can feed a clip job's captions
-     as is. Uploaded tracks time lines only: `word_level` is `false` and `words` is
-     empty, never interpolated.
-  3. A download only if something still needs media. `audio.unless_transcript: true`
-     drops the audio when captions were found, and with only `audio` and `transcript`
-     asked for that means **no download at all**. Audio alone is fetched as audio
-     (about 1 MB per minute); video is capped at `OXYLABS_MAX_HEIGHT` (720) whatever
-     the job's `max_height` says.
-  4. `start_seconds`/`end_seconds` fetch one window (whole seconds, widened outwards;
-     cuts were frame-accurate in testing). `source.trim` in the result says what was
-     fetched, and every time in the outputs, transcript included, is relative to
-     `trim.start_seconds`. `source.duration_seconds` stays the whole video's.
-
-  The intended clipping flow is two kinds of job: one `transcript` +
-  `audio.unless_transcript` job for the whole video, then one `video` job per chosen
-  clip with a window padded by a couple of seconds, each feeding a `clip` job.
-
-  Oxylabs delivers into an S3-compatible bucket, not to presigned URLs, so this route
-  is the one place the worker holds a storage key: `OXYLABS_STORAGE_URL`. Give it a
-  **dedicated bucket and a token scoped to that bucket** (R2 tokens cannot be scoped to
-  a folder, and Oxylabs receives the key too), and a lifecycle rule that expires
-  objects after a day; the worker deletes what it fetched, best effort. Rejected
-  Oxylabs credentials fail the job as not retryable.
+- **Source.** A video file the caller already holds, by URL. Web pages are not
+  resolved, so a page URL fails the job.
 - **Audio.** 24 kbps mono Opus is about 11 MB per hour, small enough for any
   speech-to-text API to fetch by URL.
-- The result's `source` block carries `title`, `description` (first 5000 chars),
-  `uploader`, `thumbnail_url`, `duration_seconds` and the probed stream facts. It is
+- The result's `source` block carries `duration_seconds` and the probed stream facts. It is
   filled as soon as it is known, so a `DURATION_TOO_LONG` failure still reports the
   duration. A caller metering by the minute can set `max_duration_seconds` to the
   customer's remaining balance and read the real length off the failure.
@@ -770,22 +704,12 @@ All configuration is environment variables. There are no config files.
 | `MAX_INPUT_BYTES_CAP` | `2147483648` | Upper bound the service enforces even if a job asks for more. |
 | `IMAGE_MAX_PIXELS` | `100000000` | Images above this many pixels are rejected as `UNSUPPORTED_INPUT`. |
 | `FFMPEG_BIN` / `FFPROBE_BIN` | `ffmpeg` / `ffprobe` | Override binaries for local testing. |
-| `ALLOWED_INGEST_HOSTS` | `youtube.com,*.youtube.com,youtu.be` | Hosts a `via: ytdlp` source may point at. Separate from the list above on purpose: yt-dlp's generic extractor will fetch any URL it is given. |
-| `INGEST_PROXY` | empty | Proxy pool yt-dlp falls back to when blocked: URLs (`http://`, `socks5://`) or `host:port:user:pass` entries, separated by commas or whitespace. A job's `source.proxy` replaces the pool. |
-| `INGEST_PROXY_ATTEMPTS` | `2` | How many different proxies from the pool one job may try. |
-| `INGEST_DIRECT_FIRST` | `true` | Try the worker's own address before the proxy. |
-| `OXYLABS_USERNAME` / `OXYLABS_PASSWORD` | empty | Oxylabs Web Scraper API login. Without them `via: oxylabs` jobs fail with `INVALID_JOB`. |
-| `OXYLABS_STORAGE_URL` | empty | `https://KEY:SECRET@host/bucket/folder` of the S3-compatible bucket Oxylabs delivers into and the worker reads back from. A folder is required. Use a dedicated bucket and a bucket-scoped key. |
-| `OXYLABS_STORAGE_REGION` | `auto` | SigV4 region for that bucket (`auto` is right for R2). |
-| `OXYLABS_MAX_HEIGHT` | `720` | Tallest rendition an oxylabs job may download, whatever it asks for. |
-| `POT_SERVER_DIR` | `/opt/bgutil` in the images, empty elsewhere | Where the bgutil PO token server lives. Empty runs yt-dlp without PO tokens. |
 | `FONTS_DIR` | empty | Extra directory of caption fonts for libass, on top of fontconfig. |
 | `SENTRY_DSN` | empty | Optional error reporting. |
 | `LOG_LEVEL` | `info` | |
 
 There are intentionally **no storage credentials** and no caller API keys. The only
-secrets are the RunPod endpoint key, which lives on the caller, and the optional
-ingest proxy URL.
+secret is the RunPod endpoint key, which lives on the caller.
 
 ---
 
@@ -809,8 +733,7 @@ Two build targets from one Dockerfile, same Python code.
   `zscale` or `tonemap` are absent, so a broken build fails in CI rather than on the
   first job.
 
-Both images also carry what clipping needs: `yt-dlp` with a pinned Deno (it needs a
-JavaScript runtime for YouTube's player challenges), and fontconfig with Montserrat
+Both images also carry what clipping needs: fontconfig with Montserrat
 and Noto for captions. The build asserts the `ass` filter and `libopus` exist and runs
 `scripts/check-caption-font.sh`, which renders one subtitle and fails unless libass
 resolved Montserrat to the real font file (a broken fontconfig otherwise falls back
@@ -1019,8 +942,6 @@ upload. The split also keeps the settings honest:
 |---|---|---|
 | `WORKER_CONCURRENCY` | 8 | 2 (each job runs a full-frame CPU filter chain) |
 | `ALLOWED_SOURCE_HOSTS` | bucket hosts | bucket hosts |
-| `ALLOWED_INGEST_HOSTS` | unused | default (YouTube) |
-| `INGEST_PROXY` | unset | the proxy, only here |
 | Container disk | 50 GB | 50 GB |
 
 Each production endpoint has a test mirror with the same compute, used only for
@@ -1124,15 +1045,12 @@ For orientation only. None of this lives in this repo and none of it is built ye
    the real bucket hosts are set. Min workers is 0 until the GPU path is validated
    further; raise to 1 for a warm worker (about $0.69/h).
 5. Hand the schema files and endpoint details to the Postiz integration work.
-6. **Done (0.2.0).** `ingest` and `clip` job types, their schemas, yt-dlp + Deno and
-   caption fonts in both images, tests on generated fixtures including the yt-dlp
-   route through its generic extractor.
+6. **Done (0.2.0).** `ingest` and `clip` job types, their schemas, caption
+   fonts in both images, tests on generated fixtures.
 7. **Done.** Endpoint `postiz-clipper` (id `or9bfqyb37w9ze`), same GPU pinning, image
    `0.2.0-gpu`, `WORKER_CONCURRENCY=2`, min 0 / max 10 workers, idle 60 s
    (`postiz-uploader` is max 20; the account quota is 30). First L4 run, 2026-09-18:
    a two-clip blur-fit job with captions rendered in 11 s with `decode: cuda` +
-   `h264_nvenc`, and a YouTube ingest succeeded on the direct route with no proxy
-   (`proxied: false`). One video from one address proves little about bot checks at
-   volume; `INGEST_PROXY` is still unset.
+   `h264_nvenc`.
 8. **Done (0.4.0).** `slideshow` job type (4.6), replacing the Transloadit assembly
    the caller's text-to-video feature used. Runs on the normalization endpoint.
