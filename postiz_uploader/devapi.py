@@ -152,7 +152,6 @@ def serve(
 
 
 if __name__ == "__main__":
-    from postiz_uploader import pot
     from postiz_uploader.config import get_settings
     from postiz_uploader.log import setup_logging
     from postiz_uploader.pipeline import process
@@ -163,8 +162,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     setup_logging()
     settings = get_settings()
-    # same warm-up as handler.py, ingest jobs wait for it if needed
-    pot.ensure(settings, wait=False)
     server, thread = serve(args.host, args.port, workers=settings.worker_concurrency, run=process)
     print(f"RunPod stand-in on http://{args.host}:{args.port}, {settings.worker_concurrency} worker(s)", flush=True)
     try:

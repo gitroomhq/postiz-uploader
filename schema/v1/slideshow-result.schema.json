@@ -130,8 +130,6 @@
             "INVALID_JOB",
             "SOURCE_HOST_NOT_ALLOWED",
             "DOWNLOAD_FAILED",
-            "SOURCE_BLOCKED",
-            "SOURCE_UNAVAILABLE",
             "INPUT_TOO_LARGE",
             "UNSUPPORTED_INPUT",
             "PROBE_FAILED",

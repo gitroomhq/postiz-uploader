@@ -33,59 +33,7 @@
       ],
       "properties": {
         "via": {
-          "enum": [
-            "direct",
-            "ytdlp",
-            "oxylabs"
-          ]
-        },
-        "extractor": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "id": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "title": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "description": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "uploader": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "webpage_url": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "thumbnail_url": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "language": {
-          "type": [
-            "string",
-            "null"
-          ]
+          "const": "direct"
         },
         "duration_seconds": {
           "type": [
@@ -128,24 +76,6 @@
             "integer",
             "null"
           ]
-        },
-        "proxied": {
-          "type": "boolean"
-        },
-        "trim": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "description": "oxylabs with a window: the whole seconds actually fetched. Times in the outputs are relative to trim.start_seconds.",
-          "properties": {
-            "start_seconds": {
-              "type": "integer"
-            },
-            "end_seconds": {
-              "type": "integer"
-            }
-          }
         }
       }
     },
@@ -225,39 +155,6 @@
         }
       }
     },
-    "transcript": {
-      "type": [
-        "object",
-        "null"
-      ],
-      "description": "null when no transcript was asked for or YouTube has no captions in the requested languages.",
-      "properties": {
-        "language": {
-          "type": "string"
-        },
-        "origin": {
-          "enum": [
-            "auto_generated",
-            "uploader_provided"
-          ]
-        },
-        "word_level": {
-          "type": "boolean"
-        },
-        "segments": {
-          "type": "integer"
-        },
-        "words": {
-          "type": "integer"
-        },
-        "bytes": {
-          "type": "integer"
-        },
-        "content_type": {
-          "type": "string"
-        }
-      }
-    },
     "timing_ms": {
       "type": "object",
       "additionalProperties": {
@@ -311,8 +208,6 @@
             "INVALID_JOB",
             "SOURCE_HOST_NOT_ALLOWED",
             "DOWNLOAD_FAILED",
-            "SOURCE_BLOCKED",
-            "SOURCE_UNAVAILABLE",
             "INPUT_TOO_LARGE",
             "UNSUPPORTED_INPUT",
             "PROBE_FAILED",

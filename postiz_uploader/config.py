@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass, field
 
 
@@ -17,20 +16,6 @@ class Settings:
     ffprobe_bin: str = "ffprobe"
     sentry_dsn: str = ""
     log_level: str = "info"
-    # ingest: hosts a `via: ytdlp` source may point at, and the proxy yt-dlp falls back to
-    allowed_ingest_hosts: tuple[str, ...] = field(default_factory=tuple)
-    ingest_proxies: tuple[str, ...] = field(default_factory=tuple)
-    ingest_proxy_attempts: int = 2
-    ingest_direct_first: bool = True
-    # ingest: where the bgutil PO token server lives; empty means run without one
-    pot_server_dir: str = ""
-    # ingest via oxylabs: their login, the bucket they deliver into (with its key), and
-    # the tallest rendition a job may ask for, since downloads are billed per GB
-    oxylabs_username: str = ""
-    oxylabs_password: str = ""
-    oxylabs_storage_url: str = ""
-    oxylabs_storage_region: str = "auto"
-    oxylabs_max_height: int = 720
     # clip: where libass looks for caption fonts
     fonts_dir: str = ""
 
@@ -49,42 +34,8 @@ def _int(name: str, default: int) -> int:
         raise RuntimeError(f"{name} must be an integer, got {raw!r}") from err
 
 
-DEFAULT_INGEST_HOSTS = "youtube.com,*.youtube.com,youtu.be"
-
-
 def _hosts(name: str, default: str) -> tuple[str, ...]:
     return tuple(h.strip().lower() for h in os.environ.get(name, default).split(",") if h.strip())
-
-
-def parse_proxies(raw: str) -> tuple[str, ...]:
-    """A proxy pool from one variable: URLs separated by commas or whitespace.
-
-    Providers hand out lists as `host:port:user:pass` lines, so that shape is accepted
-    too and read as an HTTP proxy.
-    """
-    proxies = []
-    for item in re.split(r"[,\s]+", raw.strip()):
-        if not item:
-            continue
-        if "://" not in item:
-            parts = item.split(":")
-            if len(parts) == 4:
-                host, port, user, password = parts
-                item = f"http://{user}:{password}@{host}:{port}"
-            elif len(parts) == 2:
-                item = f"http://{item}"
-            else:
-                raise RuntimeError("INGEST_PROXY entries must be URLs, host:port or host:port:user:pass")
-        if item not in proxies:
-            proxies.append(item)
-    return tuple(proxies)
-
-
-def _bool(name: str, default: bool) -> bool:
-    raw = os.environ.get(name)
-    if raw is None or raw.strip() == "":
-        return default
-    return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
 def get_settings() -> Settings:
@@ -109,15 +60,5 @@ def get_settings() -> Settings:
         ffprobe_bin=os.environ.get("FFPROBE_BIN", "ffprobe"),
         sentry_dsn=os.environ.get("SENTRY_DSN", ""),
         log_level=os.environ.get("LOG_LEVEL", "info"),
-        allowed_ingest_hosts=_hosts("ALLOWED_INGEST_HOSTS", DEFAULT_INGEST_HOSTS),
-        ingest_proxies=parse_proxies(os.environ.get("INGEST_PROXY", "")),
-        ingest_proxy_attempts=max(_int("INGEST_PROXY_ATTEMPTS", 2), 1),
-        ingest_direct_first=_bool("INGEST_DIRECT_FIRST", True),
-        pot_server_dir=os.environ.get("POT_SERVER_DIR", "").strip(),
-        oxylabs_username=os.environ.get("OXYLABS_USERNAME", "").strip(),
-        oxylabs_password=os.environ.get("OXYLABS_PASSWORD", ""),
-        oxylabs_storage_url=os.environ.get("OXYLABS_STORAGE_URL", "").strip(),
-        oxylabs_storage_region=os.environ.get("OXYLABS_STORAGE_REGION", "auto").strip() or "auto",
-        oxylabs_max_height=_int("OXYLABS_MAX_HEIGHT", 720),
         fonts_dir=os.environ.get("FONTS_DIR", "").strip(),
     )
